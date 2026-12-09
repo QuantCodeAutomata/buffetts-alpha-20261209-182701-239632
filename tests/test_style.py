@@ -7,7 +7,8 @@ import pandas as pd
 import pytest
 
 from src.performance import annualized_stats
-from src.style import style_in_sample, style_out_of_sample, two_way_regressions
+from src.style import (style_given_loadings, style_in_sample, style_out_of_sample,
+                       two_way_regressions)
 
 NAMES = ("MKT", "SMB", "HML", "UMD", "BAB", "QMJ")
 
@@ -65,3 +66,23 @@ def test_two_way_regressions_identical_series(synthetic) -> None:
     assert out["correlation"] == pytest.approx(1.0)
     assert out["loading_actual_on_style"] == pytest.approx(1.0)
     assert out["alpha_actual_on_style"] == pytest.approx(0.0, abs=1e-10)
+
+
+def test_style_given_loadings_matches_estimated_style(synthetic) -> None:
+    y, f = synthetic
+    names = tuple(f.columns.drop("RF")) if "RF" in f.columns else tuple(f.columns)
+    est = style_in_sample(y, f, names)
+    total = est["loadings"].copy()
+    total["MKT"] += est["beta"]
+    given = style_given_loadings(f, names, est["beta"], total, est["sigma_I"] * np.sqrt(12.0))
+    pd.testing.assert_series_equal(given.reindex(est["excess"].index), est["excess"],
+                                   check_names=False, rtol=1e-8)
+
+
+def test_style_given_loadings_rejects_bad_input(synthetic) -> None:
+    _, f = synthetic
+    names = tuple(c for c in f.columns if c != "RF")
+    with pytest.raises(ValueError):
+        style_given_loadings(f, names, 0.5, pd.Series(0.1, index=names), 0.0)
+    with pytest.raises(ValueError):
+        style_given_loadings(f, names, 0.5, pd.Series(0.1, index=names[:-1]), 0.2)

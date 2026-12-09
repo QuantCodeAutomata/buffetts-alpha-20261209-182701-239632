@@ -94,3 +94,22 @@ def two_way_regressions(actual: pd.Series, systematic: pd.Series,
         "loading_style_on_actual": float(fit_s.params["actual"]),
         "n_obs": int(len(data)),
     }
+
+
+def style_given_loadings(factors: pd.DataFrame, names: tuple[str, ...], beta: float,
+                         total_loadings: pd.Series, sigma_I: float) -> pd.Series:
+    """Buffett-style excess return built from given (e.g. reported) factor loadings.
+
+    ``total_loadings`` are the six-factor regression loadings of Table 4 (column 4), so the
+    active market loading is m = loading_MKT - beta^Buffett (Section 6). ``sigma_I`` is the
+    annualized idiosyncratic volatility to which r^A is rescaled.
+    """
+    if sigma_I <= 0:
+        raise ValueError("sigma_I must be positive")
+    active = total_loadings.reindex(list(names)).astype(float).copy()
+    if active.isna().any():
+        raise ValueError("a loading is missing for one of the factors")
+    active["MKT"] -= beta
+    r_a = factors[list(names)].dropna() @ active
+    r_active = r_a * (sigma_I / np.sqrt(12.0) / float(r_a.std(ddof=1)))
+    return (beta * factors["MKT"].reindex(r_a.index) + r_active).rename("style_given")
