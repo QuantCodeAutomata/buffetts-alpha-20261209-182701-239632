@@ -153,7 +153,7 @@ def cross_section_ratios(excess_panel: pd.DataFrame, market_excess: pd.Series,
         beta = float((xc * yc).sum() / (xc ** 2).sum())
         alpha = float(y.mean() - beta * x.mean())
         resid = y - alpha - beta * x
-        resid_sd = float(np.sqrt((resid ** 2).sum() / (n - 2)))
+        resid_sd = float(resid.std(ddof=1))
         rows[name] = {"n_months": n, "sharpe": k * y.mean() / y.std(ddof=1),
                       "information_ratio": k * alpha / resid_sd if resid_sd > 0 else np.nan}
     return pd.DataFrame.from_dict(rows, orient="index")

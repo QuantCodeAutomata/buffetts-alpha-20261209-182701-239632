@@ -1,0 +1,21 @@
+{
+  "decomposition_months": [
+    "2003-10",
+    "2017-03"
+  ],
+  "avg_w_private": 0.8058096021001799,
+  "w_private_first": 0.8460053326028978,
+  "w_private_last": 0.7851028755284993,
+  "avg_leverage_public_private": 1.671214181626324,
+  "identity_max_abs_error": 5.551115123125783e-17,
+  "public_portfolio_months": [
+    "2003-10",
+    "2017-03"
+  ],
+  "avg_13f_coverage": 0.9942476905091516,
+  "min_13f_coverage": 0.8345045581931673,
+  "avg_n_stocks": 37.9320987654321,
+  "max_abs_private_return": 0.10581008961419737,
+  "paper_avg_w_private": 0.65,
+  "paper_w_private_2017": 0.78
+}

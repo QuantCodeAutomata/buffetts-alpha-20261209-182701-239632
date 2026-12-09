@@ -1,0 +1,29 @@
+{
+  "years_with_cost": [
+    1991,
+    2017
+  ],
+  "n_years": 27,
+  "frac_negative": 0.7407407407407407,
+  "avg_cost_pct": -0.9043293325809726,
+  "spread_tbill": -3.552869836158677,
+  "spread_fed_funds": -3.683564518736512,
+  "spread_treasury_10y": -5.4115266597392075,
+  "float_share_of_liabilities_avg": 0.3501409005733509,
+  "float_share_years": [
+    1992,
+    2016
+  ],
+  "deferred_taxes_2011_musd": 37804.0,
+  "paper_full_sample": {
+    "frac_negative": 0.63,
+    "avg_cost_pct": 1.72,
+    "spread_tbill": -2.97,
+    "spread_fed_funds": -3.61,
+    "spread_libor_1m": -3.42,
+    "spread_libor_6m": -3.64,
+    "spread_treasury_10y": -4.71
+  },
+  "paper_float_share": 0.35,
+  "paper_deferred_taxes_2011_musd": 28000.0
+}

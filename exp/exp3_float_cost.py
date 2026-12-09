@@ -48,8 +48,6 @@ def main() -> None:
         "paper_deferred_taxes_2011_musd": 28000.0,
     }
     (RESULTS / "exp3_summary.json").write_text(json.dumps(out, indent=2))
-    per_year = cost.join(fh.set_index("year")[["float_musd", "underwriting_gain_musd"]])
-    per_year.join(rates).round(3).to_csv(RESULTS / "exp3_annual_float_cost.csv")
     print(json.dumps(out, indent=2))
 
 

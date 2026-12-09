@@ -1,0 +1,20 @@
+{
+  "sample_start": "2003-09",
+  "sample_end": "2017-03",
+  "n_months": 163,
+  "avg_leverage": 1.6720405013363346,
+  "min_leverage": 1.3768284339846408,
+  "max_leverage": 2.088882533070657,
+  "avg_alt_leverage": 1.5084704649678222,
+  "vol_berkshire": 0.15934412053658253,
+  "vol_public_portfolio": 0.13813377572564767,
+  "vol_ratio": 1.1535493017512348,
+  "market_avg_excess": 0.08618851881869669,
+  "berkshire_avg_excess": 0.08991025199773467,
+  "levered_market_excess": 0.1441106942150497,
+  "paper_avg_leverage": 1.71,
+  "paper_alt_leverage": 1.4,
+  "paper_vol_ratio": 1.450617283950617,
+  "paper_levered_market_excess": 0.127,
+  "paper_berkshire_avg_excess": 0.186
+}
