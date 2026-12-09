@@ -57,7 +57,8 @@ def annualized_stats(excess: pd.Series, market_excess: pd.Series) -> dict[str, f
         "beta": float(fit.params["MKT"]),
         "alpha": float(alpha),
         "idio_vol": float(resid_sd),
-        "information_ratio": float(alpha / resid_sd) if resid_sd > 0 else np.nan,
+        # A series regressed on itself (the market) has numerically zero residuals.
+        "information_ratio": float(alpha / resid_sd) if resid_sd > 1e-8 * vol else np.nan,
     }
 
 
