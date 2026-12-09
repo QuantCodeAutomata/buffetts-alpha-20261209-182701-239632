@@ -53,6 +53,8 @@ Sharpe ratio 0.31 / 0.90 / 1.34 / 2.24; Information ratio 0.08 / 0.68 / 1.09 / 1
 The stock universe is the union of Massive's point-in-time U.S. common-stock (type CS) lists on
 15 dates between 2004-06-30 and 2017-03-31 (7,544 securities, including names delisted before
 2017; 7,416 with returns, 5,648 with at least 36 months, ranked together with Berkshire).
+Each security is requested with the last list date on which it appears as its identity date
+(`exp1_universe_coverage.json` counts securities by that date: 4,559 still listed in March 2017).
 
 Over 2003-2017 Berkshire's Sharpe ratio (0.56) is slightly below the market's (0.59), so the
 paper's conclusion that Berkshire's Sharpe ratio is far above the market's rests on the pre-2003
