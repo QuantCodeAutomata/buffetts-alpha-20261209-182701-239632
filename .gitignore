@@ -1,0 +1,14 @@
+.pytest_cache/
+__pycache__/
+*.pyc
+.env
+data/cache/
+*.parquet
+*.feather
+*.arrow
+*.pkl
+*.npy
+*.npz
+*.h5
+*.html
+*.csv.gz
