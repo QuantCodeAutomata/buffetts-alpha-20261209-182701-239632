@@ -1565,3 +1565,138 @@ def load_balance_sheet_history() -> pd.DataFrame:
     anchor is missing or a value fails a plausibility check.
     """
     return _cached_frame("balance_sheet_history_v2", _build_balance_sheet_history)
+
+
+# ---------------------------------------------------------------------------
+# Insurance float and underwriting results (10-K filings on SEC EDGAR)
+# ---------------------------------------------------------------------------
+# Pre-tax underwriting result rows of the 10-K insurance discussion: 10-K fiscal year ->
+# (row-label regex anchored at the line start, fiscal years of the three columns). The row
+# reports the total of all insurance underwriting units, in $ millions.
+_UNDERWRITING_ROWS: dict[int, tuple[str, tuple[int, ...]]] = {
+    1993: (r"Underwriting gain \(loss\)\s*-+\s*pre-?tax", (1993, 1992, 1991)),
+    1995: (r"Underwriting gain\s*-+\s*pre-?tax", (1995, 1994, 1993)),
+    1998: (r"Pre-tax underwriting gain", (1998, 1997, 1996)),
+    2001: (r"Underwriting loss\s*-+\s*pre-?tax", (2001, 2000, 1999)),
+    2002: (r"Underwriting loss\s*[-\u2014]+\s*pre-?tax", (2002, 2001, 2000)),
+    2005: (r"Pre-tax underwriting gain(?: \(loss\))?", (2005, 2004, 2003)),
+    2008: (r"Pre-tax underwriting gain(?: \(loss\))?", (2008, 2007, 2006)),
+    2011: (r"Pre-tax underwriting gain(?: \(loss\))?", (2011, 2010, 2009)),
+    2014: (r"Pre-tax underwriting gain(?: \(loss\))?", (2014, 2013, 2012)),
+    2017: (r"Pre-tax underwriting gain(?: \(loss\))?", (2017, 2016, 2015)),
+}
+_ROW_NUMBER = re.compile(r"\(\s*[\d,]+(?:\.\d+)?\s*\)|\d[\d,]*(?:\.\d+)?")
+_FLOAT_SENTENCE = re.compile(
+    r"(net amount of float was|total float (?:was|approximated)|aggregate float was|"
+    r"amount of float has grown from|float has grown from|Float (?:approximated|totaled))", re.I)
+_FLOAT_PAIR = re.compile(
+    r"\$\s?(\d+(?:\.\d+)?) billion at (?:the end of |year ?end |December 31, )(\d{4})", re.I)
+
+
+def _underwriting_row(fy: int) -> dict[int, float]:
+    """Pre-tax underwriting gain (+) or loss (-) by year from the 10-K of fiscal year ``fy``."""
+    label, years = _UNDERWRITING_ROWS[fy]
+    text, doc = _edgar_10k_text(fy)
+    pattern = re.compile(rf"^\s*{label}[\s.$:]*(?=[\d(])", re.I)
+    for line in text.splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        values = [_num(v) for v in _ROW_NUMBER.findall(line[match.end():].replace("$", " "))]
+        if len(values) >= len(years):
+            return dict(zip(years, values[:len(years)]))
+    raise ReportExtractionError(f"Anchor not found: underwriting row '{label}' in {doc}")
+
+
+def _float_mentions(fy: int) -> dict[int, float]:
+    """Year-end float ($ millions) by year stated in the 10-K of fiscal year ``fy``."""
+    text = re.sub(r"\s+", " ", _edgar_10k_text(fy)[0])
+    found: dict[int, float] = {}
+    for sentence in _FLOAT_SENTENCE.finditer(text):
+        window = text[sentence.start():sentence.start() + 400]
+        cut = re.search(r"\.\s+[A-Z]", window)
+        window = window[:cut.start()] if cut else window
+        for amount, year in _FLOAT_PAIR.findall(window):
+            found.setdefault(int(year), float(amount) * 1000.0)
+    return found
+
+
+def _build_float_history() -> pd.DataFrame:
+    """Assemble the float table (see ``load_float_history``)."""
+    underwriting: dict[int, tuple[float, int]] = {}
+    for fy in sorted(_UNDERWRITING_ROWS):
+        for year, value in _underwriting_row(fy).items():
+            underwriting[year] = (value, fy)  # later filings restate earlier years
+    floats: dict[int, tuple[float, int]] = {}
+    for fy in range(1993, 2018):
+        for year, value in _float_mentions(fy).items():
+            if year in floats:
+                first, _ = floats[year]
+                if abs(value - first) > 0.1 * first:
+                    raise ReportExtractionError(f"float {year}: {value} (10-K {fy}) vs {first}")
+            else:
+                floats[year] = (value, fy)  # contemporaneous, most precise statement
+    years = range(min(floats), 2018)
+    rows = []
+    for year in years:
+        uw, uw_doc = underwriting.get(year, (float("nan"), None))
+        fl, fl_doc = floats.get(year, (float("nan"), None))
+        rows.append({"year": year, "float_musd": fl, "underwriting_gain_musd": uw,
+                     "source": f"float: 10-K FY{fl_doc}; underwriting: 10-K FY{uw_doc}"})
+    df = pd.DataFrame(rows)
+    for year, value in zip(df["year"], df["float_musd"]):
+        if pd.notna(value):
+            _check_range(value, 500.0, 200_000.0, f"float {year}")
+    return df
+
+
+def load_float_history() -> pd.DataFrame:
+    """Berkshire's year-end insurance float and pre-tax underwriting result, from 10-K filings.
+
+    Columns: ``year`` (int), ``float_musd`` (year-end float, $ millions, as stated in the
+    insurance discussion of the contemporaneous 10-K, NaN where no statement exists),
+    ``underwriting_gain_musd`` (pre-tax underwriting gain, negative for a loss, $ millions,
+    from the latest 10-K that reports the year), ``source`` (str).
+    Coverage: float from 1990 (first year stated in the fiscal 1993 10-K), underwriting
+    results from 1991; no earlier 10-K is on EDGAR.
+    """
+    return _cached_frame("float_history_v1", _build_float_history)
+
+
+# ---------------------------------------------------------------------------
+# Benchmark interest rates (Massive economy endpoints)
+# ---------------------------------------------------------------------------
+_RATE_ENDPOINTS = {
+    "fed_funds": ("/fed/v1/funding-conditions", "effective_fed_funds_rate"),
+    "treasury_10y": ("/fed/v1/treasury-yields", "yield_10_year"),
+    "treasury_3m": ("/fed/v1/treasury-yields", "yield_3_month"),
+}
+
+
+def load_annual_rates(start_year: int, end_year: int) -> pd.DataFrame:
+    """Calendar-year averages (percent per year) of daily benchmark rates from Massive.
+
+    Columns: fed_funds (effective federal funds rate), treasury_10y (10-year constant
+    maturity yield), treasury_3m (3-month constant maturity yield; NaN before Massive's
+    first observation). Index: year (int).
+    """
+    path = REFERENCE_CACHE_DIR / f"annual_rates_{start_year}_{end_year}.csv"
+    if path.exists():
+        return pd.read_csv(path, index_col=0)
+    out = {}
+    for name, (route, field) in _RATE_ENDPOINTS.items():
+        rows = _massive_get_all(route, {"date.gte": f"{start_year}-01-01", "date.lte": f"{end_year}-12-31",
+                                        "limit": 50000, "fields": f"date,{field}"})
+        if not rows:
+            raise DataloaderError(f"Massive {route}: no rows for {start_year}-{end_year}")
+        frame = pd.DataFrame(rows)
+        if field not in frame.columns:
+            raise DataloaderError(f"Massive {route}: field {field} missing")
+        series = pd.Series(pd.to_numeric(frame[field], errors="coerce").to_numpy(),
+                           index=pd.to_datetime(frame["date"])).dropna()
+        out[name] = series.groupby(series.index.year).mean()
+    rates = pd.DataFrame(out).reindex(range(start_year, end_year + 1))
+    rates.index.name = "year"
+    REFERENCE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    rates.to_csv(path)
+    return rates
