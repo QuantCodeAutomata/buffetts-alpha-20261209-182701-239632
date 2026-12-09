@@ -4,7 +4,7 @@
 * reference data (common-stock universe, CUSIP mapping) from Massive REST;
 * BAB, QMJ and Fama-French factors from AQR's published data sets;
 * Berkshire Hathaway 13F holdings, chairman's letters and 10-K balance sheets
-  from SEC EDGAR and berkshirehathaway.com.
+  from SEC EDGAR.
 """
 
 from __future__ import annotations
@@ -164,7 +164,6 @@ def load_ohlcv(
     *,
     adjust_dividends: bool = True,
     identity_date: str | None = None,
-    yahoo_backstop: bool = False,
     use_cache: bool = True,
 ) -> tuple[pd.DataFrame, dict]:
     """Bars for ``tickers`` over the full inclusive window, and load metadata.
@@ -180,7 +179,8 @@ def load_ohlcv(
         "end_date": end_date,
         "source": "massive",
         "adjust_dividends": adjust_dividends,
-        "yahoo_backstop": yahoo_backstop,
+        # The Dataloader's Yahoo backstop defaults to true; only Massive bars are admissible.
+        "yahoo_backstop": False,
     }
     if identity_date:
         request["identity_date"] = identity_date
@@ -256,7 +256,6 @@ def load_monthly_returns(
     identity_date: str,
     *,
     chunk_size: int = 60,
-    yahoo_backstop: bool = False,
 ) -> tuple[pd.DataFrame, dict]:
     """Monthly total returns (dividend-adjusted closes) for many tickers.
 
@@ -274,7 +273,7 @@ def load_monthly_returns(
     for start in range(0, len(tickers), chunk_size):
         chunk = tickers[start:start + chunk_size]
         key = hashlib.sha256(json.dumps(
-            [chunk, start_date, end_date, identity_date, yahoo_backstop]).encode()).hexdigest()[:16]
+            [chunk, start_date, end_date, identity_date, False]).encode()).hexdigest()[:16]
         ret_path = MONTHLY_CACHE_DIR / f"{key}.csv.gz"
         meta_path = MONTHLY_CACHE_DIR / f"{key}.json"
         if ret_path.exists() and meta_path.exists():
@@ -284,18 +283,18 @@ def load_monthly_returns(
             try:
                 bars, raw_meta = load_ohlcv(
                     chunk, start_date, end_date, "1d", identity_date=identity_date,
-                    yahoo_backstop=yahoo_backstop, use_cache=False)
+                    use_cache=False)
             except DataloaderError as exc:  # every ticker of the chunk failed
                 bars, raw_meta = pd.DataFrame(), {"ticker_details": [], "failed": {t: str(exc) for t in chunk}}
             epoch_failed = [t for t, msg in raw_meta.get("failed", {}).items()
                             if "Unix epoch" in str(msg)]
             if epoch_failed and start_date < EPOCH_START:
-                # Massive rejects windows starting before 1970 for names without a
-                # longer Yahoo history; reload those names from the Unix epoch.
+                # Massive rejects windows starting before the Unix epoch (1970);
+                # reload those names from the epoch.
                 try:
                     retry_bars, retry_meta = load_ohlcv(
                         epoch_failed, EPOCH_START, end_date, "1d", identity_date=identity_date,
-                        yahoo_backstop=yahoo_backstop, use_cache=False)
+                        use_cache=False)
                     bars = pd.concat([bars, retry_bars], ignore_index=True)
                     for t in epoch_failed:
                         raw_meta["failed"].pop(t, None)
@@ -470,8 +469,6 @@ F13_CACHE_DIR = Path("/tmp/buffett_cache/13f")  # outside the repository, never 
 BRK_CIK = "0001067983"
 SEC_USER_AGENT = "Research replication quantcode@limex.com"
 SEC_MIN_INTERVAL = 0.22  # seconds between uncached SEC requests (< 5 requests/s)
-LETTER_URL = "https://www.berkshirehathaway.com/letters/{name}"
-LETTER_YEARS = range(1979, 1999)
 EDGAR_LAST_PERIOD = pd.Timestamp("2013-03-31")  # Massive covers later quarters
 MASSIVE_THOUSANDS_BEFORE = pd.Timestamp("2023-01-03")  # SEC switched 13F values to dollars
 MASSIVE_PARALLEL = 4  # concurrent Massive reference requests
@@ -879,101 +876,6 @@ def _edgar_period_filings(filings: pd.DataFrame, period: pd.Timestamp) -> list[d
 
 # --------------------------------------------------------------------------- letters
 
-_AMOUNT = r"\d[\d,]*(?:\.\d+)?"
-_LETTER_ROW = re.compile(
-    rf"^\s*(?P<shares>\d{{1,3}}(?:,\d{{3}})+)\s*(?:\([a-z]\))?\s+(?P<name>[A-Za-z(\"].*?)"
-    rf"[\s.]*\$?\s*(?P<cost>{_AMOUNT})\s+\$?\s*(?P<market>{_AMOUNT})\s*\*?\s*$")
-_LETTER_HEAD = re.compile(
-    r"^\s*(?P<shares>\d{1,3}(?:,\d{3})+)\s*(?:\([a-z]\))?\s+(?P<name>[A-Za-z(\"][^\d]*?)\s*$")
-_LETTER_CONT = re.compile(
-    rf"^\s+(?P<name>[A-Za-z(\"].*?)[\s.]*\$?\s*(?P<cost>{_AMOUNT})\s+\$?\s*(?P<market>{_AMOUNT})\s*\*?\s*$")
-
-
-def _f13_letter_text(year: int) -> str:
-    if year == 1998:
-        pdf = PdfReader(io.BytesIO(_download(LETTER_URL.format(name="1998pdf.pdf"), binary=True)))
-        return "\n".join(page.extract_text() or "" for page in pdf.pages)
-    raw = _download(LETTER_URL.format(name=f"{year}.html"))
-    return BeautifulSoup(raw, "html.parser").get_text().replace("\xa0", " ")
-
-
-def _letter_table(lines: list[str]) -> tuple[int, float]:
-    """Index of the year-end holdings table header line and its value unit in dollars."""
-    for i, line in enumerate(lines):
-        if not re.search(r"Cost\*?\s+Market\s*$", line.strip()):
-            continue
-        if not any(re.search(r"Shares|No\. of Sh", lines[j]) for j in range(max(0, i - 2), i + 1)):
-            continue
-        below = " ".join(lines[i + 1:i + 7]).lower()
-        if "000s omitted" in below:
-            return i, 1e3
-        if "dollars in millions" in below:
-            return i, 1e6
-        raise Holdings13FError(f"unknown value unit below letter table header: {line.strip()!r}")
-    raise Holdings13FError("no 'Shares ... Cost Market' holdings table in letter")
-
-
-def _letter_holdings(year: int) -> pd.DataFrame:
-    """Itemized year-end common-stock holdings from Buffett's letter for ``year``.
-
-    Rows are ``shares  company ....  cost  market``; the market value unit is
-    read from the table header ("000s omitted" or "dollars in millions").  The
-    itemized rows are checked against the table's subtotal / total lines.
-    Preferred stock is excluded unless the letter's footnote states that it is
-    financially equivalent to common stock (Freddie Mac, 1988).
-    """
-    text = _f13_letter_text(year)
-    lines = text.replace("\t", " ").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    start, unit = _letter_table(lines)
-    rows, head, others, total = [], None, 0.0, None
-    for line in lines[start + 1:start + 60]:
-        stripped = line.strip()
-        summary = re.match(rf"^(Total[^\d$]*|All Other[^\d$]*|Others[^\d$]*|)\$?\s*{_AMOUNT}\s+\$?\s*"
-                           rf"(?P<market>{_AMOUNT})\s*$", stripped)
-        if summary and not re.match(r"^\d{1,3}(,\d{3})+\s", stripped) and rows:
-            label = summary.group(1).lower()
-            if label.startswith(("all other", "others")):
-                others = _number(summary["market"])
-            elif total is None or label.startswith("total"):
-                total = (_number(summary["market"]), bool(others))
-                if label.startswith("total") and ("common" in label or "equities" in label):
-                    break
-            continue
-        if total is not None and not stripped.startswith(("-", "=")) and stripped:
-            if not re.match(r"^(All Other|Others|Total)", stripped):
-                break
-        match = _LETTER_ROW.match(line)
-        if match:
-            rows.append((match["shares"], match["name"], match["market"]))
-        elif head and (match := _LETTER_CONT.match(line)):
-            rows.append((head[0], f"{head[1]} {match['name']}", match["market"]))
-        head_match = None if match else _LETTER_HEAD.match(line)
-        head = (head_match["shares"], head_match["name"]) if head_match else None
-    if not rows:
-        raise Holdings13FError(f"no holdings rows parsed in the {year} letter")
-    itemized = sum(_number(m) for _, _, m in rows)
-    if total is not None:
-        expected = total[0] - (others if total[1] else 0.0)
-        if abs(itemized - expected) > 0.002 * expected + 1:
-            raise Holdings13FError(f"{year} letter: itemized market {itemized:,.1f} != table {expected:,.1f}")
-    common_equivalent = "equivalent to a common stock" in text
-    out = []
-    for shares, name, market in rows:
-        name = re.sub(r"\((?:a|b|c)\)", "", name)
-        name = re.sub(r"\s+", " ", re.sub(r"\.{2,}", " ", name)).strip(" .")
-        preferred = bool(re.search(r"preferred", name, re.I))
-        if preferred and not (name.endswith("*") and common_equivalent):
-            continue
-        out.append({"period": pd.Timestamp(year=year, month=12, day=31), "issuer": name.rstrip("* "),
-                    "title_of_class": "Preferred (common equivalent)" if preferred else "Common",
-                    "cusip": None, "shares": _number(shares), "value_usd": _number(market) * unit,
-                    "source": "letter"})
-    return pd.DataFrame(out, columns=COLUMNS)
-
-
-# --------------------------------------------------------------------------- Massive
-
-
 def _massive_period_filings(end_period: pd.Timestamp) -> dict[pd.Timestamp, list[dict]]:
     """Massive 13-F rows of Berkshire grouped into filings per reported period.
 
@@ -1050,11 +952,6 @@ def load_13f_holdings(end_period: str = "2017-03-31") -> pd.DataFrame:
             continue
         rows = _combine_period(_edgar_period_filings(edgar, period))
         frames.append(_aggregate(rows, period, "edgar_13f"))
-    covered = {f["period"].iloc[0] for f in frames if not f.empty}
-    for year in LETTER_YEARS:
-        period = pd.Timestamp(year=year, month=12, day=31)
-        if period <= end and period not in covered:
-            frames.append(_letter_holdings(year))
     holdings = pd.concat([f for f in frames if not f.empty], ignore_index=True)
     holdings = _repair_cusips(holdings)
     key = holdings["cusip"].fillna("NAME:" + holdings["issuer"].str.upper())
@@ -1226,7 +1123,6 @@ def map_holdings_to_tickers(holdings: pd.DataFrame) -> pd.DataFrame:
 # Berkshire Hathaway annual reports: insurance float and balance sheet
 # ---------------------------------------------------------------------------
 REPORTS_CACHE_DIR = Path("/tmp/buffett_cache/reports")  # outside the repository
-BRK_BASE = "https://www.berkshirehathaway.com"
 EDGAR_UA = "Research replication quantcode@limex.com"
 BROWSER_UA = "Mozilla/5.0 (research replication; quantcode@limex.com)"
 OLD_CIK = "0000109694"
@@ -1292,31 +1188,6 @@ def _pdf_pages(url: str) -> list[str]:
     return pages
 
 
-LETTER_PDF_NAMES = {
-    1998: "1998pdf.pdf",
-    1999: "final1999pdf.pdf",
-    2000: "2000pdf.pdf",
-    2001: "2001pdf.pdf",
-    2002: "2002pdf.pdf",
-    2003: "2003ltr.pdf",
-}
-
-
-def _letter_url(year: int) -> str:
-    """URL of the chairman's letter for fiscal ``year`` on berkshirehathaway.com."""
-    if year <= 1997:
-        return f"{BRK_BASE}/letters/{year}.html"
-    return f"{BRK_BASE}/letters/{LETTER_PDF_NAMES.get(year, f'{year}ltr.pdf')}"
-
-
-def _rep_letter_text(year: int) -> str:
-    """Plain text of the chairman's letter for fiscal ``year``."""
-    url = _letter_url(year)
-    if url.endswith(".pdf"):
-        return "\n".join(_pdf_pages(url))
-    return _html_text(_fetch(url))
-
-
 def _num(s: str) -> float:
     """Parse a number such as '1,266.7', '(1,234)' or '$ 2.5' into a float."""
     s = s.strip().replace("$", "").replace(",", "").replace(" ", "")
@@ -1357,194 +1228,6 @@ def _cached_frame(name: str, build) -> pd.DataFrame:
 # Insurance float and cost of float
 # ---------------------------------------------------------------------------
 
-_FLOAT_ROW_1997 = re.compile(
-    r"^\s*(19[6-9]\d)\s+(profit|[\d.,]+)\s+([\d,]+\.\d)\s+(less than zero|[\d.]+%)\s+([\d.]+)%",
-    re.M,
-)
-
-
-def _float_table_1967_1997() -> list[dict]:
-    """Parse Buffett's 1967-1997 table (Underwriting Loss / Average Float / Cost of Funds)."""
-    doc = "1997 letter (HTML), table 'Approximate Cost of Funds'"
-    text = _rep_letter_text(1997)
-    start = _require(re.search(r"Average Float\s+Cost of Funds", text), "float table header", doc)
-    rows = []
-    for m in _FLOAT_ROW_1997.finditer(text, start.end()):
-        year = int(m.group(1))
-        if rows and year != rows[-1]["year"] + 1:
-            break
-        profit = m.group(2) == "profit"
-        less_than_zero = m.group(4) == "less than zero"
-        if profit != less_than_zero:
-            raise ReportExtractionError(f"Inconsistent profit/cost flags for {year} in {doc}")
-        rows.append(
-            {
-                "year": year,
-                "float_musd": _num(m.group(3)),
-                "underwriting_result_musd": float("nan") if profit else -_num(m.group(2)),
-                "cost_of_funds_pct": float("nan") if less_than_zero else float(m.group(4)[:-1]),
-                "cost_negative": profit,
-                "source": f"{doc}, row {year} (average float)",
-            }
-        )
-    if [r["year"] for r in rows] != list(range(1967, 1998)):
-        raise ReportExtractionError(f"Expected rows 1967-1997 in {doc}, got {[r['year'] for r in rows]}")
-    return rows
-
-
-def _yearend_float_1997_2003() -> dict[int, float]:
-    """Total year-end float 1997-2003 from the segment table in the 2003 letter."""
-    doc = "2003 letter, table 'Yearend Float (in $ millions)'"
-    text = _rep_letter_text(2003)
-    start = _require(re.search(r"Yearend Float \(in \$ millions\)", text), "float table header", doc)
-    out = {}
-    for m in re.finditer(r"^(\d{4})((?: [\d,]+)+)\s*$", text[start.end():start.end() + 1500], re.M):
-        out[int(m.group(1))] = _num(m.group(2).split()[-1])
-    if not set(range(1997, 2004)) <= set(out):
-        raise ReportExtractionError(f"Missing yearend float rows in {doc}: {sorted(out)}")
-    return {y: _check_range(out[y], 5_000, 60_000, f"float {y}") for y in range(1997, 2004)}
-
-
-def _underwriting_from_earnings_table(year: int) -> float:
-    """Total pre-tax underwriting result (letters 1998-2002, 'Sources of Reported Earnings')."""
-    doc = f"{year} letter, 'Sources of Reported Earnings', pre-tax {year} column"
-    text = _rep_letter_text(year)
-    start = _require(re.search(r"Operating Earnings:", text), "'Operating Earnings:'", doc)
-    end = _require(re.search(r"Net Investment Income", text[start.end():]), "'Net Investment Income'", doc)
-    block = text[start.end():start.end() + end.start()]
-    lines = [ln for ln in block.splitlines() if ln.strip().startswith("Underwriting")]
-    if len(lines) < 3:
-        raise ReportExtractionError(f"Expected >= 3 underwriting lines in {doc}, got {lines}")
-    total = 0.0
-    for ln in lines:
-        nums = re.findall(r"\(\s*[\d,]+\s*\)|\d[\d,]*", ln)
-        if len(nums) != 4:
-            raise ReportExtractionError(f"Expected 4 numbers in line {ln!r} of {doc}")
-        total += _num(nums[0])
-    return total
-
-
-def _letter_uw_float_table(year: int) -> tuple[float, float, float]:
-    """(underwriting result t, year-end float t, year-end float t-1) from letters 2004-2016."""
-    doc = f"{year} letter, table 'Underwriting Profit / Yearend Float', total row"
-    text = _rep_letter_text(year)
-    heads = list(re.finditer(r"Underwriting Profit(?: \(Loss\))?\s+Yearend\s*Float", text))
-    head = _require(heads[-1] if heads else None, "uw/float table header", doc)
-    for ln in text[head.end():head.end() + 1500].splitlines():
-        s = ln.strip()
-        if s.count("$") >= 3 and (s.startswith("Total") or s.startswith("$")):
-            vals = [_num(tok) for tok in s.split("$")[1:]]
-            break
-    else:
-        raise ReportExtractionError(f"Total row not found in {doc}")
-    if len(vals) == 3:  # 2004 letter: one underwriting column, two float columns
-        uw, f_t, f_prev = vals
-    elif len(vals) == 4:
-        uw, _, f_t, f_prev = vals
-    else:
-        raise ReportExtractionError(f"Unexpected total row {vals} in {doc}")
-    _check_range(f_t, 40_000, 120_000, f"float {year}")
-    _check_range(uw, -10_000, 10_000, f"underwriting {year}")
-    return uw, f_t, f_prev
-
-
-def _ar_pretax_underwriting(year: int) -> float:
-    """Total pre-tax underwriting gain (loss), current-year column, from the annual report MD&A."""
-    url = f"{BRK_BASE}/{year}ar/{year}ar.pdf"
-    doc = f"{year} Annual Report ({year}ar.pdf), MD&A 'Insurance - Underwriting'"
-    pat = re.compile(r"(?:Underwriting gain \(loss\) — pre-tax|Pre-tax underwriting gain \(loss\))\s*\.{3,}\s*(\(?[\d,]+\)?)")
-    for i, page in enumerate(_pdf_pages(url)):
-        m = pat.search(page)
-        if m:
-            return _num(m.group(1))
-    raise ReportExtractionError(f"Anchor 'pre-tax underwriting gain (loss)' not found in {doc}")
-
-
-def _yearend_float_2017() -> float:
-    """Year-end 2017 float from the 2017 letter's 'Premium Volume / Float' table."""
-    doc = "2017 letter, table 'Year Premium Volume Float'"
-    text = _rep_letter_text(2017)
-    head = _require(re.search(r"Year Premium Volume Float", text), "float table header", doc)
-    m = _require(re.search(r"^2017 ([\d,]+) ([\d,]+)\s*$", text[head.end():head.end() + 400], re.M), "row 2017", doc)
-    return _check_range(_num(m.group(2)), 90_000, 150_000, "float 2017")
-
-
-def _build_float_history() -> pd.DataFrame:
-    """Assemble the 1967-2017 float table from the parsed documents."""
-    rows = _float_table_1967_1997()
-    ye = _yearend_float_1997_2003()
-    later: dict[int, tuple[float, float, float, str]] = {}
-    for y in range(1998, 2003):
-        later[y] = (
-            _underwriting_from_earnings_table(y), ye[y], ye[y - 1],
-            f"underwriting: {y} letter 'Sources of Reported Earnings' (sum of pre-tax Underwriting lines); "
-            f"float: 2003 letter 'Yearend Float' table",
-        )
-    later[2003] = (
-        _ar_pretax_underwriting(2003), ye[2003], ye[2002],
-        "underwriting: 2003 Annual Report MD&A 'Underwriting gain (loss) - pre-tax'; "
-        "float: 2003 letter 'Yearend Float' table",
-    )
-    for y in range(2004, 2017):
-        uw, f_t, f_prev = _letter_uw_float_table(y)
-        later[y] = (uw, f_t, f_prev, f"{y} letter, table 'Underwriting Profit / Yearend Float', total row")
-    f_2016 = later[2016][1]
-    later[2017] = (
-        _ar_pretax_underwriting(2017), _yearend_float_2017(), f_2016,
-        "underwriting: 2017 Annual Report MD&A 'Pre-tax underwriting gain (loss)'; "
-        "float: 2017 letter 'Premium Volume / Float' table (rounded to $0.1bn); prior float: 2016 letter",
-    )
-    for y, (uw, f_t, f_prev, src) in sorted(later.items()):
-        cost = -uw / ((f_t + f_prev) / 2.0) * 100.0
-        rows.append(
-            {
-                "year": y,
-                "float_musd": f_t,
-                "underwriting_result_musd": uw,
-                "cost_of_funds_pct": cost,
-                "cost_negative": uw > 0,
-                "source": f"{src} (yearend float; cost = -uw / avg(yearend float t, t-1))",
-            }
-        )
-    df = pd.DataFrame(rows)
-    df["year"] = df["year"].astype(int)
-    df["cost_negative"] = df["cost_negative"].astype(bool)
-    if list(df["year"]) != list(range(1967, 2018)):
-        raise ReportExtractionError("Float history does not cover 1967-2017 contiguously")
-    return df
-
-
-def load_float_history() -> pd.DataFrame:
-    """Berkshire's insurance float and cost of float, 1967-2017, extracted from original documents.
-
-    Columns: ``year`` (int), ``float_musd``, ``underwriting_result_musd``, ``cost_of_funds_pct``,
-    ``cost_negative`` (bool), ``source`` (str).
-
-    Float basis:
-      * 1967-1997: **average** float as printed in the table "Underwriting Loss / Average Float /
-        Approximate Cost of Funds / Yearend Yield on Long-Term Govt. Bonds" of the 1997 chairman's
-        letter. ``cost_of_funds_pct`` is Buffett's stated "approximate cost of funds"; where he
-        writes "profit" / "less than zero" the underwriting result and the cost are NaN and
-        ``cost_negative`` is True. Underwriting losses are stored as negative numbers.
-      * 1998-2017: **year-end** float. Totals for 1997-2003 come from the segment table
-        "Yearend Float (in $ millions)" of the 2003 letter; 2004-2016 from the total row of each
-        letter's table "Underwriting Profit / Yearend Float" (which also gives the prior year-end
-        float on the same basis); 2017 from the 2017 letter's "Premium Volume / Float" table.
-        Pre-tax underwriting results come from the "Sources of Reported Earnings" table of the
-        1998-2002 letters (sum of the "Underwriting" lines), the MD&A of the 2003 and 2017 annual
-        reports, and the 2004-2016 letter tables.
-
-    Cost rule for 1998-2017: ``cost_of_funds_pct = -underwriting_result / avg(float_t, float_{t-1}) * 100``
-    using year-end floats. When the underwriting result is a gain, ``cost_negative`` is True and
-    the (negative) computed value is kept; truncation at zero is left to the caller.
-
-    Downloads and the parsed table are cached under ``/tmp/buffett_cache/reports``. Raises
-    ``requests.HTTPError`` on download failures and ``ReportExtractionError`` when an anchor is
-    missing or a value is implausible.
-    """
-    df = _cached_frame("float_history_v1", _build_float_history)
-    df["cost_negative"] = df["cost_negative"].astype(bool)
-    return df
 
 
 # ---------------------------------------------------------------------------
@@ -1798,70 +1481,6 @@ def _selected_data_1989_1992() -> list[dict]:
     return out
 
 
-# Gain in net worth during year Y (letter Y), in $ millions: regex with one group, multiplier.
-_NET_WORTH_GAIN = {
-    1989: (r"Our gain in net worth during 1989 was \$([\d.]+) billion", 1000.0),
-    1988: (r"Our gain in net worth during 1988 was \$([\d.]+) million", 1.0),
-    1987: (r"Our gain in net worth during 1987 was \$([\d.]+) million", 1.0),
-    1986: (r"Our gain in net worth during 1986 was \$([\d.]+) million", 1.0),
-    1985: (r"Our gain in net worth during the year was \$([\d.]+) million", 1.0),
-    1984: (r"Our gain in net worth during 1984 was \$([\d.]+) million", 1.0),
-}
-# Year-end book value per share stated in letter Y.
-_BVPS = {
-    1988: r"per-share book value has grown from \$19\.46 to \$([\d,.]+)",
-    1987: r"per-share book value has grown from \$19\.46 to \$([\d,.]+)",
-    1986: r"per-share book value has grown from \$19\.46 to \$([\d,.]+)",
-    1985: r"per-share book value .{0,140}?from \$19\.46 to \$([\d,.]+)",
-    1984: r"from \$19\.46 in 1964 to \$([\d,.]+) in 1984",
-    1983: r"book value has grown from \$19\.46 per share to \$([\d,.]+)",
-    1982: r"book value has grown from \$19\.46 per share to \$([\d,.]+) per share",
-    1981: r"book value has increased from \$19\.46 per share to \$([\d,.]+) per share",
-    1980: r"has increased from \$19\.46 to \$([\d,.]+), or 20\.5%",
-}
-
-
-def _letter_match(year: int, pattern: str) -> float:
-    """First group of ``pattern`` in the (whitespace-normalised) chairman's letter of ``year``."""
-    flat = re.sub(r"\s+", " ", _rep_letter_text(year))
-    return _num(_require(re.search(pattern, flat), pattern, f"{year} chairman's letter").group(1))
-
-
-def _letter_equity_1980_1988(equity_1989: float) -> list[dict]:
-    """Year-end net worth and class A shares for 1980-1988 derived from the chairman's letters.
-
-    * 1983-1988: year-end equity is chained backwards from the FY1989 equity of the 10-K using the
-      letters' "Our gain in net worth during Y was $X" (rounded to $0.1-1 million per step).
-    * 1982 and 1981: the 1982 letter's "beginning net worth base of $519 million" plus the 1982
-      gain "$208 million"; 1980: 1981 equity less the 1981 gain "$124 million" (1981 letter).
-    Shares = equity / the letter's per-share book value. Values are rounded inputs, so equity is
-    approximate to roughly +/- $1-2 million and shares to roughly +/- 0.2%.
-    """
-    equity = {1989: equity_1989}
-    src: dict[int, str] = {}
-    for y in range(1989, 1983, -1):
-        pat, mult = _NET_WORTH_GAIN[y]
-        equity[y - 1] = equity[y] - _letter_match(y, pat) * mult
-        src[y - 1] = f"FY1989 10-K equity less net-worth gains stated in the {y}-1989 letters"
-    flat82 = re.sub(r"\s+", " ", _rep_letter_text(1982))
-    m = _require(re.search(r"amounted to \$(\d+) million\. On a beginning net worth base of \$(\d+) million", flat82),
-                 "1982 net worth gain and base", "1982 chairman's letter")
-    equity[1981], equity[1982] = _num(m.group(2)), _num(m.group(2)) + _num(m.group(1))
-    src[1981] = src[1982] = "1982 letter: beginning net worth base and 1982 gain"
-    gain81 = _letter_match(1981, r"gain in Berkshire.s net worth during 1981 - it totaled \$(\d+) million")
-    equity[1980] = equity[1981] - gain81
-    src[1980] = "1982 letter beginning net worth less 1981 gain stated in the 1981 letter"
-    out = []
-    for y in range(1980, 1989):
-        bvps = _letter_match(y, _BVPS[y])
-        out.append({
-            "fiscal_year": y, "shareholders_equity_musd": equity[y],
-            "shares_a_equiv": round(equity[y] * 1e6 / bvps),
-            "source": f"derived: {src[y]}; shares = equity / book value per share ${bvps:,.2f} ({y} letter)",
-        })
-    return out
-
-
 def _shares_1992() -> tuple[float, str]:
     """Year-end 1992 shares: issued less treasury shares from the FY1993 10-K balance sheet."""
     text, doc = _edgar_10k_text(1993)
@@ -1902,11 +1521,9 @@ def _build_balance_sheet_history() -> pd.DataFrame:
                     raise ReportExtractionError(f"1992 {col}: selected data {rec[col]} vs balance sheet {rec92[col]}")
         else:
             rows[rec["fiscal_year"]] = rec
-    for rec in _letter_equity_1980_1988(rows[1989]["shareholders_equity_musd"]):
-        rows[rec["fiscal_year"]] = rec
-    for fy in range(1976, 1980):
-        rows[fy] = {"fiscal_year": fy, "source": "not available: no balance sheet or net worth in the 1977-1979 letters "
-                                                 "(1979 states only book value per share), no 10-K on EDGAR"}
+    for fy in range(1976, 1989):
+        rows[fy] = {"fiscal_year": fy, "source": "not available: no 10-K on EDGAR before fiscal 1993 "
+                                                 "(selected data reach back to 1989)"}
     df = pd.DataFrame([rows[fy] for fy in sorted(rows)]).reindex(columns=_BS_COLUMNS)
     for fy, assets in zip(df["fiscal_year"], df["total_assets_musd"]):
         if pd.notna(assets):
@@ -1941,14 +1558,10 @@ def load_balance_sheet_history() -> pd.DataFrame:
       * 1992: prior-year column of the FY1993 10-K balance sheet.
       * 1989-1991: "Selected Financial Data" of the FY1993 10-K (total assets, borrowings,
         equity; shares = equity / equity per share). Liabilities, cash and deferred taxes: NaN.
-      * 1980-1988: equity derived from Buffett's letters (see ``_letter_equity_1980_1988``) and
-        shares = equity / stated book value per share; all other fields NaN.
-      * 1976-1979: not available (all NaN).
-    The paper's cash corrections (1985 pro forma balance sheet, 1985 Annual Report note 18; 1987
-    restated cash, 1988 Annual Report note 1(b)) are NOT applied: those annual reports are not
-    published on berkshirehathaway.com (annual reports start in 1995) or EDGAR.
+      * 1976-1988: not available (all NaN); no 10-K of those years is on EDGAR.
+    The paper's cash corrections for 1985 and 1987 fall in the unavailable years.
 
     Raises ``requests.HTTPError`` on download failures and ``ReportExtractionError`` when an
     anchor is missing or a value fails a plausibility check.
     """
-    return _cached_frame("balance_sheet_history_v1", _build_balance_sheet_history)
+    return _cached_frame("balance_sheet_history_v2", _build_balance_sheet_history)
