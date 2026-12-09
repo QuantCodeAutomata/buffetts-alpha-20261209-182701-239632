@@ -1,0 +1,26 @@
+{
+  "sample_start": "2003-10",
+  "sample_end": "2017-03",
+  "n_months": 162,
+  "growth_of_1_berkshire": 3.331333333333348,
+  "growth_of_1_market": 3.249804699949862,
+  "berkshire_max_drawdown": -0.44491525423728795,
+  "drawdown_peak": "2007-12-31",
+  "drawdown_trough": "2009-02-28",
+  "market_return_same_window": -0.4879674186093501,
+  "sharpe_ratio_berkshire_over_market": 0.9494798855493254,
+  "optimal_weight": 0.4415,
+  "optimal_sharpe": 0.6775836056932107,
+  "market_sharpe": 0.5942749204425337,
+  "treynor_black_sharpe": 0.6775836348802045,
+  "corr_class_a_b_returns": 0.995536327223992,
+  "paper_growth_of_1": 3685.0,
+  "paper_drawdown": -0.44,
+  "paper_market_same_window": 0.32,
+  "paper_optimal_weight": 0.72,
+  "paper_optimal_sharpe": 0.81,
+  "berkshire_sources": {
+    "BRK.A": "massive",
+    "BRK.B": "massive"
+  }
+}
