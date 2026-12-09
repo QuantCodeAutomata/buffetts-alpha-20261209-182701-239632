@@ -3,7 +3,7 @@
 * OHLCV bars from the QuantX Dataloader REST API (monthly stock returns);
 * reference data (common-stock universe, CUSIP mapping) from Massive REST;
 * BAB, QMJ and Fama-French factors from AQR's published data sets;
-* Berkshire Hathaway 13F holdings, chairman's letters and 10-K balance sheets
+* Berkshire Hathaway 13F holdings and 10-K balance sheets and insurance disclosures
   from SEC EDGAR.
 """
 
@@ -463,7 +463,7 @@ def load_aqr_factors() -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Berkshire Hathaway common-stock holdings (13F filings and chairman's letters)
+# Berkshire Hathaway common-stock holdings (13F filings)
 # ---------------------------------------------------------------------------
 F13_CACHE_DIR = Path("/tmp/buffett_cache/13f")  # outside the repository, never committed
 BRK_CIK = "0001067983"
@@ -874,7 +874,7 @@ def _edgar_period_filings(filings: pd.DataFrame, period: pd.Timestamp) -> list[d
     return out
 
 
-# --------------------------------------------------------------------------- letters
+# --------------------------------------------------------------------------- Massive 13-F
 
 def _massive_period_filings(end_period: pd.Timestamp) -> dict[pd.Timestamp, list[dict]]:
     """Massive 13-F rows of Berkshire grouped into filings per reported period.
@@ -925,13 +925,10 @@ def load_13f_holdings(end_period: str = "2017-03-31") -> pd.DataFrame:
     """Berkshire Hathaway's common-stock holdings at each period end up to ``end_period``.
 
     Columns: period, issuer, title_of_class, cusip (9 characters or None),
-    shares, value_usd (dollars), source ("letter", "edgar_13f", "massive_13f").
+    shares, value_usd (dollars), source ("edgar_13f", "massive_13f").
     One row per (period, security), summed over the "other included managers"
     lines; only common equity (no PRN, options, preferred, notes, warrants).
 
-    * year-end holdings itemized in Buffett's letters for 1979..1998 where no
-      13F exists for that December 31 (letters list only positions above a
-      size threshold, so these periods are partial and annual);
     * EDGAR 13F-HR / 13F-HR/A for 1998Q4..2013Q1 and any later quarter the
       Massive endpoint lacks;
     * Massive 13-F rows from 2013Q2 on.
