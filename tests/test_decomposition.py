@@ -21,13 +21,30 @@ def test_public_portfolio_constant_weights_and_quarterly_refresh() -> None:
         "period": pd.to_datetime(["1999-12-31", "1999-12-31", "2000-03-31"]),
         "ticker": ["AAA", "BBB", "CCC"], "value_usd": [300.0, 100.0, 50.0]})
     out = public_portfolio(holdings, _returns())
-    # Q1 2000: weights 0.75 / 0.25 -> 0.75*0.01 + 0.25*0.03
+    assert out.loc["1999-12-31", "public_mv"] == pytest.approx(400.0)
     assert out.loc["2000-01-31", "r_public"] == pytest.approx(0.015)
     assert out.loc["2000-02-29", "public_mv"] == pytest.approx(400 * 1.015 ** 2)
-    # Q2: refreshed to CCC only, reset to the reported value
+    assert out.loc["2000-03-31", "r_public"] == pytest.approx(0.015)
+    assert out.loc["2000-03-31", "public_mv"] == pytest.approx(50.0)
     assert out.loc["2000-04-30", "r_public"] == pytest.approx(0.05)
     assert out.loc["2000-04-30", "public_mv"] == pytest.approx(50 * 1.05)
-    assert (out["covered_weight"] <= 1).all()
+    assert (out["covered_weight"].dropna() <= 1).all()
+
+
+def test_public_portfolio_uses_reported_period_total_mv() -> None:
+    holdings = pd.DataFrame({
+        "period": pd.to_datetime(["1999-12-31", "1999-12-31", "2000-03-31"]),
+        "ticker": ["AAA", "UNPRICED", "BBB"],
+        "value_usd": [300.0, 200.0, 400.0],
+        "period_total_mv_usd": [1000.0, 1000.0, 800.0],
+    })
+    out = public_portfolio(holdings, _returns())
+    assert out.loc["1999-12-31", "public_mv"] == pytest.approx(1000.0)
+    assert out.loc["2000-01-31", "r_public"] == pytest.approx(0.01)
+    assert out.loc["2000-01-31", "public_mv"] == pytest.approx(1000.0 * 1.01)
+    assert out.loc["2000-01-31", "covered_weight"] == pytest.approx(0.30)
+    assert out.loc["2000-03-31", "public_mv"] == pytest.approx(800.0)
+    assert out.loc["2000-04-30", "public_mv"] == pytest.approx(800.0 * 1.03)
 
 
 def _decomposition() -> pd.DataFrame:
@@ -47,7 +64,6 @@ def _decomposition() -> pd.DataFrame:
 
 def test_monthly_balance_sheet_uses_prior_fiscal_year() -> None:
     dec = _decomposition()
-    # January 2001 uses fiscal 2000; ta_mv = TA^BV + E^MV - E^BV
     row = dec.iloc[0]
     assert row["ta_mv"] == pytest.approx(100 + row["equity_mv"] - 60)
     assert row["cash_mv"] == 10.0
@@ -85,3 +101,47 @@ def test_cost_of_float_and_table3() -> None:
     assert t3.loc["2001-2002", "frac_negative"] == pytest.approx(0.5)
     assert t3.loc["2001-2002", "spread_tbill"] == pytest.approx(((5 - 4) + (-2 - 3)) / 2)
     assert t3.loc["2001-2003", "n_years"] == 3
+
+
+def test_cost_of_float_reported_truncated_column() -> None:
+    fh = pd.DataFrame({
+        "year": [1995, 1996, 2006],
+        "float_musd": [3800.0, 6700.0, 50887.0],
+        "avg_float_musd": [3607.2, 5250.0, 50087.0],
+        "underwriting_gain_musd": [19.6, 200.0, 3838.0],
+        "reported_cost_pct": [0.0, 0.0, -7.54],
+        "is_negative": [True, True, True],
+    })
+    cost = annual_cost_of_float(fh)
+    assert cost.loc[1995, "cost_pct"] == pytest.approx(0.0)
+    assert bool(cost.loc[1995, "negative"]) is True
+    assert cost.loc[2006, "cost_pct"] == pytest.approx(-7.54)
+
+
+def test_float_estimates_use_average_balance_and_never_bridge_missing_years() -> None:
+    fh = pd.DataFrame({"year": [2002, 2003, 2005], "reported_cost_pct": [0, np.nan, np.nan],
+                       "float_musd": [100, 300, 500], "underwriting_gain_musd": [1, 10, 20]})
+    cost = annual_cost_of_float(fh)
+    assert cost["cost_pct"].to_dict() == {2002: 0, 2003: -5}
+
+
+def test_unmapped_filing_stops_prior_holdings_but_preserves_next_report() -> None:
+    h = pd.DataFrame({"period": pd.date_range("1999-12-31", periods=3, freq="QE"),
+                      "ticker": ["AAA", None, "BBB"], "value_usd": [100, 200, 300]})
+    public = public_portfolio(h, _returns())
+    assert public.loc["2000-04":"2000-06", "r_public"].isna().all()
+    assert public.loc["2000-04-30", "covered_weight"] == 0
+    assert public.loc["2000-06-30", "public_mv"] == 300
+    assert public.loc["2000-07-31", "r_public"] == pytest.approx(0.03)
+
+
+def test_annual_fields_and_private_returns_do_not_bridge_missing_observations() -> None:
+    idx = pd.to_datetime(["2000-12-31", "2001-02-28", "2001-12-31"])
+    bs = pd.DataFrame({"fiscal_year": [2000, 2001], "total_assets_musd": [100, 100],
+                       "shareholders_equity_musd": [60, 60], "cash_musd": [1, np.nan]})
+    book = monthly_balance_sheet(bs, idx)
+    assert pd.isna(book["cash_musd"].iloc[-1])
+    pub = pd.DataFrame({"r_public": 0.01, "public_mv": 10e6}, index=idx)
+    dec = balance_sheet_decomposition(pd.Series(80, idx), pd.Series(0.03, idx),
+                                      pd.Series(0.001, idx), book, pub)
+    assert dec["r_private"].isna().all()

@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 .env
 data/cache/
+data/limex_db/
 *.parquet
 *.feather
 *.arrow

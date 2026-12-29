@@ -13,17 +13,29 @@ import pandas as pd
 
 
 def annual_cost_of_float(float_history: pd.DataFrame) -> pd.DataFrame:
-    """Cost of float in percent per year from year-end float and pre-tax underwriting results.
+    """Cost of float in percent per year (Table 3).
 
-    float_history: columns year, float_musd, underwriting_gain_musd.
-    Returns index year with columns avg_float_musd (mean of the start- and end-of-year float),
-    cost_pct (= -100 x underwriting gain / average float) and negative (bool).
+    When ``reported_cost_pct`` and ``is_negative`` are provided (parsed from Buffett's annual
+    shareholder letters and 10-Ks, with "less than zero" truncated to 0.0% per Table 3 note a),
+    those values are used directly. Otherwise computes ``-100 * underwriting_gain_musd / avg_float``
+    where ``avg_float`` is the mean of start- and end-of-year float.
     """
     fh = float_history.set_index("year").sort_index()
-    avg_float = (fh["float_musd"] + fh["float_musd"].shift(1)) / 2.0
-    cost = -100.0 * fh["underwriting_gain_musd"] / avg_float
-    out = pd.DataFrame({"avg_float_musd": avg_float, "cost_pct": cost}).dropna()
+    if not fh.index.is_unique:
+        raise ValueError("expected one float record per year")
+    previous = fh["float_musd"].shift().where(fh.index.to_series().diff() == 1)
+    avg_float = (fh["float_musd"] + previous) / 2.0
+    if "avg_float_musd" in fh:
+        avg_float = fh["avg_float_musd"].fillna(avg_float)
+    cost = pd.Series(np.nan, index=fh.index)
+    if "reported_cost_pct" in fh:
+        cost = pd.to_numeric(fh["reported_cost_pct"], errors="coerce")
+    if "underwriting_gain_musd" in fh:
+        cost = cost.fillna(-100.0 * fh["underwriting_gain_musd"] / avg_float.where(avg_float > 0))
+    out = pd.DataFrame({"avg_float_musd": avg_float, "cost_pct": cost}).dropna(subset=["cost_pct"])
     out["negative"] = out["cost_pct"] < 0
+    if "is_negative" in fh:
+        out["negative"] = fh.loc[out.index, "is_negative"].fillna(out["negative"]).astype(bool)
     return out
 
 

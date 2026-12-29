@@ -38,6 +38,7 @@ def main() -> None:
         "sample_start": f"{lev.index[0]:%Y-%m}", "sample_end": f"{lev.index[-1]:%Y-%m}",
         "n_months": int(len(lev)),
         "avg_leverage": float(lev.mean()), "min_leverage": float(lev.min()), "max_leverage": float(lev.max()),
+        "avg_leverage_pp": float(dec["leverage_pp"].dropna().mean()),
         "avg_alt_leverage": float(alt.mean()),
         "vol_berkshire": vol_brk, "vol_public_portfolio": vol_pub, "vol_ratio": vol_brk / vol_pub,
         "market_avg_excess": mkt_avg, "berkshire_avg_excess": brk_avg,

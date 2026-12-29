@@ -20,8 +20,9 @@ def _style_estimates(excess: pd.Series, factors: pd.DataFrame,
                      names: tuple[str, ...]) -> dict[str, object]:
     """beta^Buffett, active loadings, sigma_I and sigma_{r^A} on one estimation sample."""
     y, x = _aligned(excess, factors[list(names)])
-    beta = float(ols(y, x["MKT"]).params["MKT"])
-    resid_mkt = ols(y, x["MKT"]).resid
+    mkt_fit = ols(y, x["MKT"])
+    beta = float(mkt_fit.params["MKT"])
+    resid_mkt = mkt_fit.resid
     fit = ols(y - beta * x["MKT"], x)
     loadings = fit.params[list(names)]
     r_a = x[list(names)] @ loadings
@@ -29,47 +30,76 @@ def _style_estimates(excess: pd.Series, factors: pd.DataFrame,
             "sigma_A": float(r_a.std(ddof=1))}
 
 
+def _active_scale(target: float, realized: float) -> float:
+    if not np.isfinite(realized) or realized < 1e-12:
+        raise ValueError("cannot scale a portfolio with no active volatility")
+    return target / realized
+
+
+def _gross_leverage(beta: float, loadings: pd.Series, scale: float) -> float:
+    """Factor notional proxy, not look-through gross exposure of the underlying stocks.
+
+    For r^style - r^f = beta * MKT + scale * (m * MKT + sum_{k != MKT} c_k * F_k), the total
+    market weight is w_MKT = beta + scale * m and each zero-cost long-short factor carries
+    gross long weight |scale * c_k|, giving leverage = |w_MKT| + sum_{k != MKT} |scale * c_k|.
+    """
+    scaled = loadings * scale
+    w_mkt = beta + float(scaled["MKT"])
+    ls = float(scaled.drop("MKT").abs().sum())
+    return abs(w_mkt) + ls
+
+
 def style_in_sample(excess: pd.Series, factors: pd.DataFrame,
                     names: tuple[str, ...]) -> dict[str, object]:
     """Full-sample Buffett-style excess return of Section 6.
 
     Returns keys: excess (Series of r^style - r^f on the months of ``excess``), beta,
-    loadings (Series), sigma_I, sigma_A, leverage (= sigma_I / sigma_{r^A}).
+    loadings (Series), sigma_I, sigma_A, active_scale (= sigma_I / sigma_{r^A}),
+    leverage (= |beta + m*scale| + sum_{k != MKT} |c_k*scale|, Table 2).
     """
     est = _style_estimates(excess, factors, names)
     y, x = _aligned(excess, factors[list(names)])
-    leverage = est["sigma_I"] / est["sigma_A"]
-    r_active = (x[list(names)] @ est["loadings"]) * leverage
+    scale = _active_scale(est["sigma_I"], est["sigma_A"])
+    r_active = (x[list(names)] @ est["loadings"]) * scale
     style = est["beta"] * x["MKT"] + r_active
+    leverage = _gross_leverage(est["beta"], est["loadings"], scale)
     return {"excess": style.rename("style"), "beta": est["beta"], "loadings": est["loadings"],
-            "sigma_I": est["sigma_I"], "sigma_A": est["sigma_A"], "leverage": leverage}
+            "sigma_I": est["sigma_I"], "sigma_A": est["sigma_A"],
+            "active_scale": scale, "leverage": leverage}
 
 
 def style_out_of_sample(excess: pd.Series, factors: pd.DataFrame, names: tuple[str, ...],
                         min_months: int) -> dict[str, object]:
-    """Implementable Buffett-style excess return of Appendix C (expanding window).
+    """Simulated Buffett-style excess return of Appendix C (expanding window).
 
     At each month-end t with at least ``min_months`` observations of ``excess`` up to t, the
     estimates use data up to t only and the return of month t+1 is
     beta_t MKT_{t+1} + (sum_f loading_{f,t} F_{f,t+1}) sigma_{t,I} / sigma_{t,r^A}.
-    Returns keys: excess (Series indexed by month t+1), leverage (Series of rescaling factors
-    indexed by t+1).
+    Returns keys: excess (Series indexed by month t+1), leverage (Series of gross portfolio
+    leverage indexed by t+1), active_scale (Series of sigma_{t,I}/sigma_{t,r^A}).
     """
-    y, x = _aligned(excess, factors[list(names)])
+    if min_months <= len(names) + 1:
+        raise ValueError("too few months for the active regression")
+    for idx in (excess.index, factors.index):
+        if not idx.is_unique or not idx.is_month_end.all():
+            raise ValueError("expected unique month-end observations")
+    y, x = _aligned(excess.sort_index(), factors[list(names)].sort_index())
     f_all = factors[list(names)].dropna()
-    out, lev = {}, {}
+    out, lev, scales = {}, {}, {}
     for i in range(min_months - 1, len(y)):
         t = y.index[i]
-        nxt = f_all.index[f_all.index > t]
-        if len(nxt) == 0:
-            break
-        t1 = nxt[0]
+        t1 = t + pd.offsets.MonthEnd()
+        if t1 not in f_all.index:
+            continue
         est = _style_estimates(y.iloc[: i + 1], x.iloc[: i + 1], names)
-        scale = est["sigma_I"] / est["sigma_A"]
+        scale = _active_scale(est["sigma_I"], est["sigma_A"])
         f1 = f_all.loc[t1]
         out[t1] = est["beta"] * f1["MKT"] + float(f1[list(names)] @ est["loadings"]) * scale
-        lev[t1] = scale
-    return {"excess": pd.Series(out, name="style_oos"), "leverage": pd.Series(lev, name="leverage")}
+        scales[t1] = scale
+        lev[t1] = _gross_leverage(est["beta"], est["loadings"], scale)
+    return {"excess": pd.Series(out, name="style_oos"),
+            "leverage": pd.Series(lev, name="leverage"),
+            "active_scale": pd.Series(scales, name="active_scale")}
 
 
 def two_way_regressions(actual: pd.Series, systematic: pd.Series,
@@ -104,12 +134,12 @@ def style_given_loadings(factors: pd.DataFrame, names: tuple[str, ...], beta: fl
     active market loading is m = loading_MKT - beta^Buffett (Section 6). ``sigma_I`` is the
     annualized idiosyncratic volatility to which r^A is rescaled.
     """
-    if sigma_I <= 0:
+    if not np.isfinite(sigma_I) or sigma_I <= 0:
         raise ValueError("sigma_I must be positive")
     active = total_loadings.reindex(list(names)).astype(float).copy()
     if active.isna().any():
         raise ValueError("a loading is missing for one of the factors")
     active["MKT"] -= beta
     r_a = factors[list(names)].dropna() @ active
-    r_active = r_a * (sigma_I / np.sqrt(12.0) / float(r_a.std(ddof=1)))
+    r_active = r_a * _active_scale(sigma_I / np.sqrt(12.0), float(r_a.std(ddof=1)))
     return (beta * factors["MKT"].reindex(r_a.index) + r_active).rename("style_given")

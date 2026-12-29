@@ -6,9 +6,8 @@ Run: python -m exp.exp3_float_cost
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
-
-import pandas as pd
 
 from data.data_loader import load_annual_rates, load_balance_sheet_history, load_float_history
 from src import config
@@ -26,9 +25,10 @@ def main() -> None:
     fh = load_float_history()
     cost = annual_cost_of_float(fh)
     first, last = config.FLOAT_FULL_SAMPLE
-    rates = load_annual_rates(first, last).rename(columns={"treasury_3m": "tbill"})
-    t3 = table3(cost, rates[["tbill", "fed_funds", "treasury_10y"]], config.FLOAT_SUBPERIODS,
-                config.FLOAT_FULL_SAMPLE)
+    rates = load_annual_rates(first, last)
+    rates = rates.rename(columns={"libor_1m": "proxy_1m", "libor_6m": "proxy_6m"})
+    rates = rates.reindex(columns=["tbill", "fed_funds", "proxy_1m", "proxy_6m", "treasury_10y"])
+    t3 = table3(cost, rates, config.FLOAT_SUBPERIODS, config.FLOAT_FULL_SAMPLE)
     t3.to_csv(RESULTS / "exp3_table3.csv")
     print(t3.round(2).to_string())
 
@@ -39,15 +39,16 @@ def main() -> None:
         "years_with_cost": [int(cost.index.min()), int(cost.index.max())],
         "n_years": int(full["n_years"]),
         "frac_negative": float(full["frac_negative"]), "avg_cost_pct": float(full["avg_cost_pct"]),
-        "spread_tbill": float(full["spread_tbill"]), "spread_fed_funds": float(full["spread_fed_funds"]),
-        "spread_treasury_10y": float(full["spread_treasury_10y"]),
+        **{k: float(v) if math.isfinite(v) else None for k, v in full.items() if k.startswith("spread_")},
+        "benchmark_years": rates.reindex(cost.index).count().to_dict(),
         "float_share_of_liabilities_avg": float(share.mean()),
         "float_share_years": [int(share.index.min()), int(share.index.max())],
         "deferred_taxes_2011_musd": float(bs.loc[2011, "deferred_taxes_musd"]),
+        "deferred_taxes_2011_ppe_musd": float(bs.loc[2011, "deferred_taxes_ppe_musd"]),
         "paper_full_sample": PAPER_TABLE3_FULL, "paper_float_share": 0.35,
         "paper_deferred_taxes_2011_musd": 28000.0,
     }
-    (RESULTS / "exp3_summary.json").write_text(json.dumps(out, indent=2))
+    (RESULTS / "exp3_summary.json").write_text(json.dumps(out, indent=2, allow_nan=False))
     print(json.dumps(out, indent=2))
 
 

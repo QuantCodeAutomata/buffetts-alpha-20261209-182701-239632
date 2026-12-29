@@ -49,7 +49,7 @@ def test_style_out_of_sample_no_look_ahead_on_real_slice(market_slice) -> None:
     oos = style_out_of_sample(y, f, NAMES, min_months=12)
     assert oos["excess"].index.min() > y.index[11]
     perturbed = y.copy()
-    perturbed.iloc[-1] += 1.0  # changing the last return must not change earlier forecasts
+    perturbed.iloc[-1] += 1.0
     oos2 = style_out_of_sample(perturbed, f, NAMES, min_months=12)
     pd.testing.assert_series_equal(oos["excess"], oos2["excess"])
     ins = style_in_sample(y, f, NAMES)

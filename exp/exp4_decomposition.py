@@ -1,4 +1,4 @@
-"""Experiment 4: public stocks (13F) versus private companies (Section 4, Appendix A, Table 2).
+"""Experiment 4: public stocks (13F) versus private companies (Section 4, Appendix B, Table 2).
 
 Run: python -m exp.exp4_decomposition
 """
@@ -22,10 +22,10 @@ from src.pipeline import build_dataset, series_excess
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 
 PAPER_TABLE2 = {  # beta, avg excess, volatility, idio vol, Sharpe, IR; Table 2
-    "berkshire": (0.69, 0.186, 0.235, None, 0.79, 0.64),
+    "berkshire": (0.69, 0.186, 0.235, 0.211, 0.79, 0.64),
     "public": (0.77, 0.120, 0.162, 0.112, 0.74, 0.51),
     "private": (0.29, 0.093, 0.206, 0.201, 0.45, 0.35),
-    "market": (1.00, 0.075, 0.153, None, 0.49, None),
+    "market": (1.00, 0.075, 0.153, 0.0, 0.49, None),
 }
 
 
@@ -45,10 +45,10 @@ def main() -> None:
     dec = ds["decomposition"]
     ex = series_excess(ds)
     mkt = ds["factors"]["MKT"]
-    series = {**ex, "market": mkt.reindex(ex["berkshire"].index)}
+    series = {**ex, "market": mkt}
     t2 = table2_rows(series, mkt)
-    t2.loc["market", ["alpha", "idio_vol", "information_ratio"]] = float("nan")  # regression on itself
-    t2["leverage_avg"] = [float(dec["leverage"].mean()), float("nan"), float("nan"), 1.0]
+    t2.loc["market", ["alpha", "idio_vol", "information_ratio"]] = float("nan")
+    t2["leverage_avg"] = [float(dec["leverage"].mean()), 1.0, 1.0, 1.0]
     for i, col in enumerate(("paper_beta", "paper_avg_excess", "paper_volatility", "paper_idio_vol",
                              "paper_sharpe", "paper_ir")):
         t2[col] = [PAPER_TABLE2[n][i] for n in t2.index]
@@ -57,7 +57,8 @@ def main() -> None:
 
     err = decomposition_identity_error(dec)
     w = dec["w_private"].dropna()
-    pub = ds["public"]
+    pub = ds["public"].dropna(subset=["covered_weight"])
+    letter_months = pub.index.year <= config.PRE_1999_LETTER_HOLDINGS_END + 1
     summary = {
         "decomposition_months": [f"{w.index[0]:%Y-%m}", f"{w.index[-1]:%Y-%m}"],
         "avg_w_private": float(w.mean()), "w_private_first": float(w.iloc[0]),
@@ -65,8 +66,11 @@ def main() -> None:
         "avg_leverage_public_private": float(dec["leverage_pp"].mean()),
         "identity_max_abs_error": float(err.abs().max()),
         "public_portfolio_months": [f"{pub.index[0]:%Y-%m}", f"{pub.index[-1]:%Y-%m}"],
-        "avg_13f_coverage": float(pub["covered_weight"].mean()),
-        "min_13f_coverage": float(pub["covered_weight"].min()),
+        "avg_holdings_coverage": float(pub["covered_weight"].mean()),
+        "min_holdings_coverage": float(pub["covered_weight"].min()),
+        "avg_letter_coverage": float(pub.loc[letter_months, "covered_weight"].mean()),
+        "avg_13f_coverage": float(pub.loc[~letter_months, "covered_weight"].mean()),
+        "months_without_public_return": int(pub["r_public"].isna().sum()),
         "avg_n_stocks": float(pub["n_stocks"].mean()),
         "max_abs_private_return": float(dec["r_private"].abs().max()),
         "paper_avg_w_private": 0.65, "paper_w_private_2017": 0.78,

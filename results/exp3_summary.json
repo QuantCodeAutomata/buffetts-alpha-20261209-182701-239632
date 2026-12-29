@@ -1,20 +1,30 @@
 {
   "years_with_cost": [
-    1991,
+    1967,
     2017
   ],
-  "n_years": 27,
-  "frac_negative": 0.7407407407407407,
-  "avg_cost_pct": -0.9043293325809726,
-  "spread_tbill": -3.552869836158677,
-  "spread_fed_funds": -3.683564518736512,
-  "spread_treasury_10y": -5.4115266597392075,
-  "float_share_of_liabilities_avg": 0.3501409005733509,
+  "n_years": 51,
+  "frac_negative": 0.6274509803921569,
+  "avg_cost_pct": 1.709089390667119,
+  "spread_tbill": -2.9791459034505277,
+  "spread_fed_funds": -3.623100888633463,
+  "spread_proxy_1m": -3.3931573250043763,
+  "spread_proxy_6m": -3.624956001032239,
+  "spread_treasury_10y": -4.733701072069417,
+  "benchmark_years": {
+    "tbill": 51,
+    "fed_funds": 51,
+    "proxy_1m": 32,
+    "proxy_6m": 32,
+    "treasury_10y": 51
+  },
+  "float_share_of_liabilities_avg": 0.3572095536755708,
   "float_share_years": [
-    1992,
+    1976,
     2016
   ],
   "deferred_taxes_2011_musd": 37804.0,
+  "deferred_taxes_2011_ppe_musd": 28414.0,
   "paper_full_sample": {
     "frac_negative": 0.63,
     "avg_cost_pct": 1.72,

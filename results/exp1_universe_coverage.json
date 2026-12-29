@@ -17,8 +17,13 @@
     "2016-12-30": 97,
     "2017-03-31": 4559
   },
-  "stocks_with_returns": 7416,
-  "stocks_with_ratios": 5648,
-  "failed_tickers": 59,
-  "non_massive_sources": 0
+  "stocks_with_returns": 7504,
+  "stocks_with_ratios": 6165,
+  "failed_tickers": 1,
+  "stocks_backfilled_pre2003": 1849,
+  "mutual_funds_roster": 1772,
+  "mutual_funds_with_returns": 1379,
+  "mutual_funds_with_ratios": 1185,
+  "funds_with_40_years_in_paper_window": 1,
+  "stocks_with_40_years_in_paper_window": 362
 }
